@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <title>Heritage | Поиск объектов</title>
+    <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+<header>
+    <h1>🏛 Портал культурного наследия</h1>
+    <nav>
+        <a href="excursions.html">Экскурсии</a>
+        <a href="guide.html">Гиды</a>
+        <a href="agency.html">Агентства</a>
+        <a href="login.html" class="btn-login">Войти</a>
+    </nav>
+</header>
+
+<main>
+    <h2>Поиск объектов культурного наследия</h2>
+
+    <div class="filters">
+        <input id="search" placeholder="Введите название, район или категорию..." />
+        <select id="rowsPerPage">
+            <option value="10">10 записей</option>
+            <option value="25">25 записей</option>
+            <option value="50">50 записей</option>
+            <option value="100">100 записей</option>
+        </select>
+        <button id="btnSearch">🔍 Найти</button>
+    </div>
+
+    <table id="objectsTable">
+        <thead>
+        <tr>
+            <th>Название</th>
+            <th>Район</th>
+            <th>Категория</th>
+            <th>Статус</th>
+        </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+
+    <div class="pagination">
+        <button id="prevPage">⬅ Предыдущая</button>
+        <span id="pageInfo">Страница 1 из 1</span>
+        <button id="nextPage">Следующая ➡</button>
+    </div>
+</main>
+
+<footer>
+    <p>© 2025 Heritage Portal. Все права защищены.</p>
+</footer>
+
+<script src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+console.log("Кабинет агентства готов к интеграции с API /api/excursions");
