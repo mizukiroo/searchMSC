@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <title>Heritage | Личный кабинет</title>
+    <link rel="stylesheet" href="css/style.css" />
+    <!-- Добавляем иконки для лучшего UX -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+</head>
+<body>
+<header>
+    <span>Личный кабинет</span>
+    <nav>
+        <a href="index.html">Главная</a>
+        <a href="excursions.html">Экскурсии</a>
+        <button id="logout" class="btn-secondary">Выйти</button>
+    </nav>
+</header>
+
+<main class="user-dashboard">
+    <div class="user-header">
+        <div class="user-info">
+            <h1 id="userName">Имя пользователя</h1>
+            <p id="userEmail">email@example.com</p>
+            <div class="user-stats">
+                <div class="stat">
+                    <span class="stat-number" id="favoritesCount">0</span>
+                    <span class="stat-label">В избранном</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-number" id="bookingsCount">0</span>
+                    <span class="stat-label">Мои записи</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tabs">
+        <button class="tab-btn active" data-tab="search">
+            <i class="fas fa-search"></i> Поиск объектов
+        </button>
+        <button class="tab-btn" data-tab="favorites">
+            <i class="fas fa-star"></i> Избранное
+        </button>
+        <button class="tab-btn" data-tab="bookings">
+            <i class="fas fa-calendar-alt"></i> Мои записи
+        </button>
+        <button class="tab-btn" data-tab="profile">
+            <i class="fas fa-user"></i> Профиль
+        </button>
+    </div>
+
+    <!-- Вкладка поиска -->
+    <div id="searchTab" class="tab-content active">
+        <div class="search-section">
+            <h2>Поиск объектов культурного наследия</h2>
+            <div class="search-filters">
+                <input type="text" id="searchInput" placeholder="Введите название, район или категорию...">
+                <select id="categoryFilter">
+                    <option value="">Все категории</option>
+                </select>
+                <select id="districtFilter">
+                    <option value="">Все районы</option>
+                </select>
+                <button id="searchBtn" class="btn-primary">
+                    <i class="fas fa-search"></i> Найти
+                </button>
+                <button id="clearFilters" class="btn-secondary">
+                    <i class="fas fa-times"></i> Очистить
+                </button>
+            </div>
+
+            <div class="results-info">
+                <span id="resultsCount">Найдено объектов: 0</span>
+            </div>
+
+            <div class="objects-grid" id="objectsGrid">
+                <!-- Объекты будут здесь -->
+                <div class="no-results">
+                    <p><i class="fas fa-search fa-2x"></i></p>
+                    <p>Начните поиск объектов культурного наследия</p>
+                </div>
+            </div>
+
+            <div class="pagination">
+                <button id="prevPage" class="btn-pagination">
+                    <i class="fas fa-chevron-left"></i> Назад
+                </button>
+                <span id="pageInfo">Страница 1 из 1</span>
+                <button id="nextPage" class="btn-pagination">
+                    Вперед <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Вкладка избранного -->
+    <div id="favoritesTab" class="tab-content">
+        <h2><i class="fas fa-star"></i> Избранные объекты и экскурсии</h2>
+        <div class="favorites-container">
+            <div class="favorites-tabs">
+                <button class="fav-tab-btn active" data-type="objects">
+                    <i class="fas fa-landmark"></i> Объекты
+                </button>
+                <button class="fav-tab-btn" data-type="excursions">
+                    <i class="fas fa-map-marked-alt"></i> Экскурсии
+                </button>
+            </div>
+
+            <div id="favoritesObjects" class="fav-content active">
+                <div class="objects-grid" id="favoritesObjectsGrid">
+                    <div class="no-results">
+                        <p><i class="fas fa-star fa-2x"></i></p>
+                        <p>Пока нет избранных объектов</p>
+                        <p>Добавляйте объекты звездочкой при поиске</p>
+                    </div>
+                </div>
+            </div>
+
+            <div id="favoritesExcursions" class="fav-content">
+                <div class="no-results">
+                    <p><i class="fas fa-map-marked-alt fa-2x"></i></p>
+                    <p>Пока нет избранных экскурсий</p>
+                    <p>Добавляйте экскурсии в избранное</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Вкладка записей -->
+    <div id="bookingsTab" class="tab-content">
+        <h2><i class="fas fa-calendar-alt"></i> Мои записи на экскурсии</h2>
+        <div class="bookings-container">
+            <div class="bookings-filters">
+                <select id="bookingsFilter" class="form-input">
+                    <option value="all">Все записи</option>
+                    <option value="upcoming">Предстоящие</option>
+                    <option value="past">Прошедшие</option>
+                </select>
+            </div>
+
+            <div class="bookings-list" id="bookingsList">
+                <div class="no-results">
+                    <p><i class="fas fa-calendar-alt fa-2x"></i></p>
+                    <p>Пока нет записей на экскурсии</p>
+                    <p>Записывайтесь на интересные экскурсии!</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Вкладка профиля -->
+    <div id="profileTab" class="tab-content">
+        <h2><i class="fas fa-user-cog"></i> Настройки профиля</h2>
+        <div class="profile-container">
+            <div class="profile-card">
+                <h3><i class="fas fa-user-edit"></i> Личная информация</h3>
+                <form id="profileForm">
+                    <div class="form-group">
+                        <label for="profileName">Имя для отображения:</label>
+                        <input type="text" id="profileName" class="form-input" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="profileEmail">Email:</label>
+                        <input type="email" id="profileEmail" class="form-input" readonly>
+                    </div>
+                    <div class="form-group">
+                        <label for="profilePassword">Новый пароль:</label>
+                        <input type="password" id="profilePassword" class="form-input"
+                               placeholder="Оставьте пустым, если не хотите менять">
+                    </div>
+                    <button type="submit" class="btn-primary">
+                        <i class="fas fa-save"></i> Сохранить изменения
+                    </button>
+                </form>
+            </div>
+
+            <div class="profile-card">
+                <h3><i class="fas fa-chart-bar"></i> Статистика</h3>
+                <div class="profile-stats">
+                    <div class="profile-stat">
+                        <span class="stat-value" id="totalBookings">0</span>
+                        <span class="stat-label">Всего записей</span>
+                    </div>
+                    <div class="profile-stat">
+                        <span class="stat-value" id="totalFavorites">0</span>
+                        <span class="stat-label">В избранном</span>
+                    </div>
+                    <div class="profile-stat">
+                        <span class="stat-value" id="visitedExcursions">0</span>
+                        <span class="stat-label">Посещено экскурсий</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</main>
+
+<script src="js/user.js"></script>
+</body>
+</html>

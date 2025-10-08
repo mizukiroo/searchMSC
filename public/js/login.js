@@ -31,13 +31,13 @@ document.getElementById("btnLogin").addEventListener("click", async () => {
     // перенаправляем по роли
     switch (data.user.role_code) {
       case "USER":
-        window.location.href = "/dashboard/user.html";
+        window.location.href = "user.html";
         break;
       case "GUIDE":
         window.location.href = "/dashboard/guide.html";
         break;
       case "AGENCY":
-        window.location.href = "/dashboard/agency.html";
+        window.location.href = "agency.html";
         break;
       case "ADMIN_SUPER":
         window.location.href = "/dashboard/admin_super.html";

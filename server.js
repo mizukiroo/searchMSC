@@ -27,7 +27,10 @@ pool.getConnection()
     conn.release();
   })
   .catch(err => console.error("❌ Ошибка подключения к БД:", err));
-
+// server.js - глобальная обработка BigInt
+BigInt.prototype.toJSON = function() {
+    return Number(this);
+};
 
 // ============================
 // 🔍 Поиск объектов
@@ -134,46 +137,44 @@ app.post("/api/register", async (req, res) => {
 
 
 // ============================
-// ⭐ Избранное
+// ⭐ Избранное - ПРОСТАЯ РАБОЧАЯ ВЕРСИЯ
 // ============================
 app.post("/api/favorites", async (req, res) => {
   const { user_id, heritage_object_id, excursion_id } = req.body;
-  console.log("📌 Избранное:", req.body);
-
-  if (!user_id || (!heritage_object_id && !excursion_id)) {
-    return res.status(400).json({ error: "Не хватает данных" });
-  }
+  console.log("📌 Избранное - полученные данные:", req.body);
 
   let conn;
   try {
     conn = await pool.getConnection();
 
-    const [exists] = await conn.query(`
-      SELECT id FROM favorites
-      WHERE user_id = ?
-      AND COALESCE(heritage_object_id, 0) = COALESCE(?, 0)
-      AND COALESCE(excursion_id, 0) = COALESCE(?, 0)
-    `, [user_id, heritage_object_id, excursion_id]);
+    // Простая проверка существования
+    const [exists] = await conn.query(
+      `SELECT id FROM favorites WHERE user_id = ? AND
+       (heritage_object_id = ? OR excursion_id = ?)`,
+      [user_id, heritage_object_id || 0, excursion_id || 0]
+    );
 
     if (exists) {
-      await conn.query(`
-        DELETE FROM favorites
-        WHERE user_id = ?
-        AND COALESCE(heritage_object_id, 0) = COALESCE(?, 0)
-        AND COALESCE(excursion_id, 0) = COALESCE(?, 0)
-      `, [user_id, heritage_object_id, excursion_id]);
+      // Удаляем
+      await conn.query(
+        `DELETE FROM favorites WHERE user_id = ? AND
+         (heritage_object_id = ? OR excursion_id = ?)`,
+        [user_id, heritage_object_id || 0, excursion_id || 0]
+      );
       console.log("❌ Удалено из избранного");
       res.json({ success: true, action: "removed" });
     } else {
-      await conn.query(`
-        INSERT INTO favorites (user_id, heritage_object_id, excursion_id, added_at)
-        VALUES (?, ?, ?, NOW())
-      `, [user_id, heritage_object_id, excursion_id]);
+      // Добавляем
+      await conn.query(
+        `INSERT INTO favorites (user_id, heritage_object_id, excursion_id, added_at)
+         VALUES (?, ?, ?, NOW())`,
+        [user_id, heritage_object_id, excursion_id]
+      );
       console.log("⭐ Добавлено в избранное");
       res.json({ success: true, action: "added" });
     }
   } catch (err) {
-    console.error("Ошибка favorites:", err);
+    console.error("❌ Ошибка favorites:", err);
     res.status(500).json({ error: "Ошибка базы данных" });
   } finally {
     if (conn) conn.release();
@@ -188,10 +189,13 @@ app.get("/api/favorites", async (req, res) => {
     const rows = await conn.query(`
       SELECT
         f.id,
+        f.heritage_object_id,
+        f.excursion_id,
         o.name_on_doc AS heritage_name,
         e.title AS excursion_title,
         e.date AS excursion_date,
-        e.price AS excursion_price
+        e.price AS excursion_price,
+        f.added_at
       FROM favorites f
       LEFT JOIN heritage_objects o ON f.heritage_object_id = o.id
       LEFT JOIN excursions e ON f.excursion_id = e.id
@@ -291,6 +295,241 @@ app.get("/api/bookings", async (req, res) => {
   }
 });
 
+// Получение пользователей по роли
+app.get("/api/users", async (req, res) => {
+  const { role } = req.query;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    let query = `
+      SELECT u.id, u.email, u.display_name, r.code as role_code
+      FROM users u
+      JOIN roles r ON u.role_id = r.id
+      WHERE u.is_active = 1
+    `;
+
+    if (role) {
+      query += ` AND r.code = ?`;
+    }
+
+    const rows = await conn.query(query, role ? [role] : []);
+    res.json(rows);
+  } catch (err) {
+    console.error("Ошибка получения пользователей:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+
+// ============================
+// 🏢 КАБИНЕТ АГЕНТСТВА
+// ============================
+
+// Получение экскурсий агентства
+app.get("/api/agency/:agency_id/excursions", async (req, res) => {
+  const { agency_id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const rows = await conn.query(`
+      SELECT e.*,
+             u.display_name as guide_name,
+             COUNT(DISTINCT b.id) as bookings_count,
+             COUNT(DISTINCT eo.heritage_object_id) as objects_count
+      FROM excursions e
+      LEFT JOIN users u ON e.guide_id = u.id
+      LEFT JOIN bookings b ON e.id = b.excursion_id
+      LEFT JOIN excursion_objects eo ON e.id = eo.excursion_id
+      WHERE e.agency_id = ?
+      GROUP BY e.id
+      ORDER BY e.date ASC
+    `, [agency_id]);
+
+    // Преобразуем BigInt в Number
+    const convertedRows = rows.map(row => ({
+      ...row,
+      bookings_count: Number(row.bookings_count),
+      objects_count: Number(row.objects_count)
+    }));
+
+    res.json(convertedRows);
+  } catch (err) {
+    console.error("Ошибка получения экскурсий агентства:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// Создание экскурсии агентством
+app.post("/api/agency/excursions", async (req, res) => {
+  const { title, description, guide_id, agency_id, date, price, objects } = req.body;
+  console.log("🏢 Создание экскурсии:", req.body);
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    // Создаем экскурсию
+    const result = await conn.query(`
+      INSERT INTO excursions (title, description, guide_id, agency_id, date, price, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, NOW())
+    `, [title, description, guide_id, agency_id, date, price || 0]);
+
+    const excursionId = result.insertId;
+
+    // Добавляем объекты в экскурсию
+    if (objects && objects.length > 0) {
+      for (const objectId of objects) {
+        await conn.query(`
+          INSERT INTO excursion_objects (excursion_id, heritage_object_id)
+          VALUES (?, ?)
+        `, [excursionId, objectId]);
+      }
+    }
+
+    console.log("✅ Экскурсия создана, ID:", excursionId);
+    res.json({ success: true, excursion_id: excursionId });
+  } catch (err) {
+    console.error("Ошибка создания экскурсии:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// Статистика агентства
+app.get("/api/agency/:agency_id/stats", async (req, res) => {
+  const { agency_id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [stats] = await conn.query(`
+      SELECT
+        COUNT(DISTINCT e.id) as total_excursions,
+        COUNT(DISTINCT b.id) as total_bookings,
+        COALESCE(SUM(e.price), 0) as total_revenue
+      FROM excursions e
+      LEFT JOIN bookings b ON e.id = b.excursion_id
+      WHERE e.agency_id = ?
+    `, [agency_id]);
+
+    // Преобразуем BigInt в Number
+    const convertedStats = {
+      total_excursions: Number(stats.total_excursions),
+      total_bookings: Number(stats.total_bookings),
+      total_revenue: Number(stats.total_revenue)
+    };
+
+    res.json(convertedStats);
+  } catch (err) {
+    console.error("Ошибка получения статистики агентства:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+// Получение пользователей по роли
+app.get("/api/users", async (req, res) => {
+  const { role } = req.query;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    let query = `
+      SELECT u.id, u.email, u.display_name, r.code as role_code
+      FROM users u
+      JOIN roles r ON u.role_id = r.id
+      WHERE u.is_active = 1
+    `;
+    let params = [];
+
+    if (role) {
+      query += ` AND r.code = ?`;
+      params.push(role);
+    }
+
+    const rows = await conn.query(query, params);
+
+    // Преобразуем BigInt в Number
+    const convertedRows = rows.map(row => ({
+      ...row,
+      id: Number(row.id)
+    }));
+
+    res.json(convertedRows);
+  } catch (err) {
+    console.error("Ошибка получения пользователей:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+// server.js - эндпоинт удаления экскурсии
+// ============================
+// 🗑️ Удаление экскурсии агентством
+// ============================
+app.delete("/api/agency/excursions/:id", async (req, res) => {
+    let conn;
+    try {
+        const excursionId = req.params.id;
+        const { agency_id } = req.body;
+
+        if (!agency_id) {
+            return res.status(400).json({
+                success: false,
+                error: "Не указан ID агентства"
+            });
+        }
+
+        conn = await pool.getConnection();
+
+        // Проверяем, принадлежит ли экскурсия агентству
+        const checkResult = await conn.query(
+            'SELECT * FROM excursions WHERE id = ? AND agency_id = ?',
+            [excursionId, agency_id]
+        );
+
+        if (checkResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                error: "Экскурсия не найдена или у вас нет прав для её удаления"
+            });
+        }
+
+        // Удаляем в транзакции
+        await conn.query('START TRANSACTION');
+
+        // Удаляем связанные записи (бронирования и объекты)
+        await conn.query('DELETE FROM bookings WHERE excursion_id = ?', [excursionId]);
+        await conn.query('DELETE FROM excursion_objects WHERE excursion_id = ?', [excursionId]);
+
+        // Удаляем саму экскурсию
+        await conn.query('DELETE FROM excursions WHERE id = ?', [excursionId]);
+
+        await conn.query('COMMIT');
+
+        res.json({
+            success: true,
+            message: "Экскурсия успешно удалена"
+        });
+
+    } catch (error) {
+        // Откатываем транзакцию в случае ошибки
+        if (conn) await conn.query('ROLLBACK').catch(() => {});
+
+        console.error("Ошибка удаления экскурсии:", error);
+        res.status(500).json({
+            success: false,
+            error: "Ошибка базы данных при удалении экскурсии",
+            details: error.message
+        });
+    } finally {
+        if (conn) conn.release();
+    }
+});
 
 // ============================
 // 🚀 Запуск сервера
