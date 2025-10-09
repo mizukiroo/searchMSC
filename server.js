@@ -220,13 +220,36 @@ app.get("/api/excursions", async (req, res) => {
   try {
     conn = await pool.getConnection();
     const rows = await conn.query(`
-      SELECT e.id, e.title, e.description, e.date, e.price,
-             g.display_name AS guide_name
+      SELECT
+        e.id,
+        e.title,
+        e.description,
+        e.date,
+        e.price,
+        u.display_name AS guide_name,
+        a.display_name AS agency_name,
+        COUNT(DISTINCT eo.heritage_object_id) as objects_count,
+        COUNT(DISTINCT b.id) as bookings_count
       FROM excursions e
-      LEFT JOIN users g ON e.guide_id = g.id
+      LEFT JOIN users u ON e.guide_id = u.id
+      LEFT JOIN users a ON e.agency_id = a.id
+      LEFT JOIN excursion_objects eo ON e.id = eo.excursion_id
+      LEFT JOIN bookings b ON e.id = b.excursion_id
+      WHERE e.date >= CURDATE()
+      GROUP BY e.id, u.display_name, a.display_name
       ORDER BY e.date ASC
     `);
-    res.json(rows);
+
+    // Преобразуем BigInt в Number
+    const convertedRows = rows.map(row => ({
+      ...row,
+      id: Number(row.id),
+      price: row.price ? Number(row.price) : null,
+      objects_count: Number(row.objects_count),
+      bookings_count: Number(row.bookings_count)
+    }));
+
+    res.json(convertedRows);
   } catch (err) {
     console.error("Ошибка /api/excursions:", err);
     res.status(500).json({ error: "Ошибка базы данных" });
@@ -531,6 +554,230 @@ app.delete("/api/agency/excursions/:id", async (req, res) => {
     }
 });
 
+// ============================
+// ❌ Отмена бронирования
+// ============================
+app.delete("/api/bookings/:id", async (req, res) => {
+  const bookingId = req.params.id;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    await conn.query("DELETE FROM bookings WHERE id = ?", [bookingId]);
+
+    res.json({ success: true, message: "Бронирование отменено" });
+  } catch (err) {
+    console.error("Ошибка отмены бронирования:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// ============================
+// 📊 Статистика пользователя
+// ============================
+app.get("/api/user/:user_id/stats", async (req, res) => {
+  const { user_id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    const [stats] = await conn.query(`
+      SELECT
+        COUNT(DISTINCT f.id) as total_favorites,
+        COUNT(DISTINCT b.id) as total_bookings,
+        COUNT(DISTINCT CASE WHEN e.date < NOW() THEN b.id END) as visited_excursions
+      FROM users u
+      LEFT JOIN favorites f ON u.id = f.user_id
+      LEFT JOIN bookings b ON u.id = b.user_id
+      LEFT JOIN excursions e ON b.excursion_id = e.id
+      WHERE u.id = ?
+    `, [user_id]);
+
+    const convertedStats = {
+      total_favorites: Number(stats.total_favorites),
+      total_bookings: Number(stats.total_bookings),
+      visited_excursions: Number(stats.visited_excursions)
+    };
+
+    res.json(convertedStats);
+  } catch (err) {
+    console.error("Ошибка получения статистики пользователя:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+// ============================
+// 👥 УПРАВЛЕНИЕ РОЛЯМИ ПОЛЬЗОВАТЕЛЕЙ
+// ============================
+
+// Получение всех пользователей с фильтрацией
+app.get("/api/admin/users", async (req, res) => {
+  const { search, role, status, page = 1, limit = 10 } = req.query;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    let query = `
+      SELECT u.id, u.email, u.display_name, u.is_active, u.created_at,
+             r.id as role_id, r.code as role_code, r.name as role_name
+      FROM users u
+      JOIN roles r ON u.role_id = r.id
+      WHERE 1=1
+    `;
+    let params = [];
+    let countParams = [];
+
+    // Фильтр по поиску
+    if (search) {
+      query += ` AND (u.email LIKE ? OR u.display_name LIKE ?)`;
+      params.push(`%${search}%`, `%${search}%`);
+      countParams.push(`%${search}%`, `%${search}%`);
+    }
+
+    // Фильтр по роли
+    if (role) {
+      query += ` AND r.code = ?`;
+      params.push(role);
+      countParams.push(role);
+    }
+
+    // Фильтр по статусу
+    if (status === 'active') {
+      query += ` AND u.is_active = 1`;
+    } else if (status === 'inactive') {
+      query += ` AND u.is_active = 0`;
+    }
+
+    // Получаем общее количество
+    const countQuery = `SELECT COUNT(*) as total FROM users u JOIN roles r ON u.role_id = r.id WHERE 1=1${search ? ' AND (u.email LIKE ? OR u.display_name LIKE ?)' : ''}${role ? ' AND r.code = ?' : ''}${status === 'active' ? ' AND u.is_active = 1' : status === 'inactive' ? ' AND u.is_active = 0' : ''}`;
+
+    const [countResult] = await conn.query(countQuery, countParams);
+    const total = countResult.total;
+
+    // Добавляем пагинацию
+    const offset = (page - 1) * limit;
+    query += ` ORDER BY u.created_at DESC LIMIT ? OFFSET ?`;
+    params.push(parseInt(limit), offset);
+
+    const rows = await conn.query(query, params);
+
+    // Преобразуем BigInt
+    const convertedRows = rows.map(row => ({
+      ...row,
+      id: Number(row.id),
+      role_id: Number(row.role_id)
+    }));
+
+    res.json({
+      users: convertedRows,
+      total: Number(total),
+      page: Number(page),
+      totalPages: Math.ceil(total / limit)
+    });
+  } catch (err) {
+    console.error("Ошибка получения пользователей:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// Изменение роли пользователя
+app.put("/api/admin/users/:user_id/role", async (req, res) => {
+  const { user_id } = req.params;
+  const { role_code } = req.body;
+
+  console.log(`🔄 Изменение роли пользователя ${user_id} на ${role_code}`);
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    // Получаем ID роли по коду
+    const [role] = await conn.query(
+      "SELECT id FROM roles WHERE code = ?",
+      [role_code]
+    );
+
+    if (!role) {
+      return res.status(400).json({ error: "Роль не найдена" });
+    }
+
+    // Обновляем роль пользователя
+    await conn.query(
+      "UPDATE users SET role_id = ? WHERE id = ?",
+      [role.id, user_id]
+    );
+
+    console.log(`✅ Роль пользователя ${user_id} изменена на ${role_code}`);
+    res.json({ success: true, message: "Роль пользователя изменена" });
+  } catch (err) {
+    console.error("Ошибка изменения роли:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// Блокировка/разблокировка пользователя
+app.put("/api/admin/users/:user_id/status", async (req, res) => {
+  const { user_id } = req.params;
+  const { is_active } = req.body;
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    await conn.query(
+      "UPDATE users SET is_active = ? WHERE id = ?",
+      [is_active, user_id]
+    );
+
+    const action = is_active ? "разблокирован" : "заблокирован";
+    console.log(`✅ Пользователь ${user_id} ${action}`);
+    res.json({ success: true, message: `Пользователь ${action}` });
+  } catch (err) {
+    console.error("Ошибка изменения статуса:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// Статистика пользователей
+app.get("/api/admin/users/stats", async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    const [stats] = await conn.query(`
+      SELECT
+        COUNT(*) as total_users,
+        COUNT(CASE WHEN r.code = 'GUIDE' THEN 1 END) as total_guides,
+        COUNT(CASE WHEN r.code = 'AGENCY' THEN 1 END) as total_agencies,
+        COUNT(CASE WHEN u.is_active = 1 THEN 1 END) as active_users
+      FROM users u
+      JOIN roles r ON u.role_id = r.id
+    `);
+
+    const convertedStats = {
+      total_users: Number(stats.total_users),
+      total_guides: Number(stats.total_guides),
+      total_agencies: Number(stats.total_agencies),
+      active_users: Number(stats.active_users)
+    };
+
+    res.json(convertedStats);
+  } catch (err) {
+    console.error("Ошибка получения статистики пользователей:", err);
+    res.status(500).json({ error: "Ошибка базы данных" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
 // ============================
 // 🚀 Запуск сервера
 // ============================

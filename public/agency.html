@@ -48,6 +48,9 @@
         <button class="tab-btn" data-tab="guides">
             <i class="fas fa-users"></i> Управление гидами
         </button>
+        <button class="tab-btn" data-tab="users">
+            <i class="fas fa-user-cog"></i> Управление пользователями
+        </button>
     </div>
 
     <!-- Вкладка экскурсий -->
@@ -63,7 +66,11 @@
         </div>
 
         <div class="excursions-grid" id="excursionsGrid">
-            <!-- Экскурсии будут здесь -->
+            <div class="no-results">
+                <p><i class="fas fa-map-marked-alt fa-2x"></i></p>
+                <p>Пока нет экскурсий</p>
+                <p>Создайте свою первую экскурсию!</p>
+            </div>
         </div>
     </div>
 
@@ -124,14 +131,119 @@
     <div id="guidesTab" class="tab-content">
         <h2><i class="fas fa-users"></i> Управление гидами</h2>
 
-        <div class="guides-actions">
-            <button class="btn-primary" id="addGuideBtn">
-                <i class="fas fa-user-plus"></i> Добавить гида
+        <!-- Форма добавления/удаления гида -->
+        <div class="add-guide-form">
+            <h3>Управление ролями гидов</h3>
+            <div class="form-row">
+                <div class="form-group" style="flex: 2;">
+                    <label for="userSelect">Выберите пользователя:</label>
+                    <select id="userSelect" class="form-input" onchange="onUserSelectChange()">
+                        <option value="">-- Выберите пользователя --</option>
+                    </select>
+                </div>
+                <div class="form-group" style="flex: 1;">
+                    <label for="guideAction">Действие:</label>
+                    <select id="guideAction" class="form-input">
+                        <option value="add">Сделать гидом</option>
+                        <option value="remove">Убрать роль гида</option>
+                    </select>
+                </div>
+                <div class="form-group" style="align-self: flex-end;">
+                    <button type="button" class="btn-primary" onclick="performGuideAction()" style="margin-top: 25px;">
+                        <i class="fas fa-check"></i> Применить
+                    </button>
+                </div>
+            </div>
+            <div id="selectedUserInfo" style="display: none; margin-top: 15px; padding: 10px; background: #f5f1e8; border-radius: 6px;">
+                <strong>Выбран:</strong> <span id="selectedUserName"></span> (<span id="selectedUserEmail"></span>)
+                <br>
+                <small>Текущая роль: <span id="selectedUserRole"></span></small>
+            </div>
+        </div>
+
+        <!-- Список текущих гидов -->
+        <div class="current-guides">
+            <h3>Текущие гиды</h3>
+            <div class="guides-list" id="guidesList">
+                <div class="no-results">
+                    <p><i class="fas fa-users fa-2x"></i></p>
+                    <p>У вас пока нет гидов</p>
+                    <p>Добавьте первого гида для работы с экскурсиями</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Вкладка управления пользователями -->
+    <div id="usersTab" class="tab-content">
+        <h2><i class="fas fa-user-cog"></i> Управление пользователями</h2>
+
+        <div class="users-filters">
+            <input type="text" id="usersSearch" placeholder="Поиск по имени или email...">
+            <select id="usersRoleFilter">
+                <option value="">Все роли</option>
+                <option value="USER">Пользователи</option>
+                <option value="GUIDE">Гиды</option>
+                <option value="AGENCY">Агентства</option>
+            </select>
+            <select id="usersStatusFilter">
+                <option value="">Все статусы</option>
+                <option value="active">Активные</option>
+                <option value="inactive">Неактивные</option>
+            </select>
+            <button class="btn-primary" onclick="loadUsers()">
+                <i class="fas fa-search"></i> Найти
             </button>
         </div>
 
-        <div class="guides-list" id="guidesList">
-            <!-- Список гидов будет здесь -->
+        <div class="users-stats">
+            <div class="stat-card small">
+                <div class="stat-value" id="totalUsers">0</div>
+                <div class="stat-label">Всего пользователей</div>
+            </div>
+            <div class="stat-card small">
+                <div class="stat-value" id="totalGuides">0</div>
+                <div class="stat-label">Гидов</div>
+            </div>
+            <div class="stat-card small">
+                <div class="stat-value" id="totalAgencies">0</div>
+                <div class="stat-label">Агентств</div>
+            </div>
+            <div class="stat-card small">
+                <div class="stat-value" id="activeUsers">0</div>
+                <div class="stat-label">Активных</div>
+            </div>
+        </div>
+
+        <div class="table-container">
+            <table class="users-table">
+                <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Имя</th>
+                    <th>Email</th>
+                    <th>Роль</th>
+                    <th>Статус</th>
+                    <th>Дата регистрации</th>
+                    <th>Действия</th>
+                </tr>
+                </thead>
+                <tbody id="usersTableBody">
+                <tr>
+                    <td colspan="7" class="no-data">Загрузка пользователей...</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="pagination">
+            <button id="usersPrevPage" class="btn-pagination" disabled>
+                <i class="fas fa-chevron-left"></i> Назад
+            </button>
+            <span id="usersPageInfo">Страница 1 из 1</span>
+            <button id="usersNextPage" class="btn-pagination" disabled>
+                Вперед <i class="fas fa-chevron-right"></i>
+            </button>
         </div>
     </div>
 </main>
