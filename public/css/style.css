@@ -286,10 +286,15 @@ nav a.btn-login {
 }
 
 .stat-number {
-  display: block;
+  display: inline-block;
   font-size: 24px;
   font-weight: bold;
   margin-bottom: 5px;
+  color: #2f1d14;
+  background: rgba(255, 248, 225, 0.9);
+  padding: 4px 12px;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .stat-label {
@@ -1475,3 +1480,130 @@ input::placeholder {
 }
 
 /* Стили для управления
+/*      */
+.excursion-details {
+  margin-top: 12px;
+  padding: 12px;
+  background: #f5f1e8;
+  border: 1px solid #e0d4b8;
+  border-radius: 6px;
+}
+
+.excursion-participants .participant-item {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0;
+  border-bottom: 1px solid #e8dcc5;
+}
+
+.excursion-participants .participant-item:last-child {
+  border-bottom: none;
+}
+
+.excursion-participants .participant-name {
+  font-weight: 600;
+  color: #3e2723;
+}
+
+.excursion-participants .participant-email {
+  font-size: 13px;
+  color: #6d4c41;
+}
+
+.excursion-participants .participant-date {
+  font-size: 12px;
+  color: #8d6e63;
+}
+
+.muted {
+  color: #8d6e63;
+  font-size: 14px;
+}
+
+.guide-form .form-row {
+  display: flex;
+  gap: 15px;
+  flex-wrap: wrap;
+}
+
+.guide-form .form-group {
+  flex: 1;
+  min-width: 220px;
+}
+
+.btn-secondary.btn-excursion-details,
+.btn-small.btn-secondary {
+  background: #6d4c41;
+  color: #ffecb3;
+}
+
+.btn-secondary.btn-excursion-details:hover,
+.btn-small.btn-secondary:hover {
+  background: #5d4037;
+}
+
+
+/* Guide dashboard */
+.guide-dashboard {
+  max-width: 960px;
+  margin: 30px auto;
+  padding: 0 20px;
+}
+
+.guide-info {
+  background: #f5f1e8;
+  padding: 20px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  border: 1px solid #e0d4b8;
+}
+
+.guide-excursion-details {
+  margin-top: 30px;
+  background: #fffaf0;
+  padding: 20px;
+  border: 1px solid #e0d4b8;
+  border-radius: 8px;
+}
+
+.participants-list {
+  margin-top: 20px;
+}
+
+.participant-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid #e8dcc5;
+}
+
+.participant-item:last-child {
+  border-bottom: none;
+}
+
+.participant-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.participant-name {
+  font-weight: 600;
+  color: #3e2723;
+}
+
+.participant-email {
+  font-size: 13px;
+  color: #6d4c41;
+}
+
+.participant-actions label {
+  font-size: 14px;
+  color: #4e342e;
+}
+
+.muted {
+  color: #8d6e63;
+  font-size: 14px;
+}
+

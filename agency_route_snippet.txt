@@ -1,0 +1,49 @@
+app.get("/api/agency/excursions/:excursion_id/bookings", async (req, res) => {
+  const { excursion_id } = req.params;
+  const { agency_id } = req.query;
+
+  const excursionId = Number(excursion_id);
+  const agencyId = Number(agency_id);
+
+  if (Number.isNaN(excursionId) || excursionId <= 0 || Number.isNaN(agencyId) || agencyId <= 0) {
+    return res.status(400).json({ error: "Invalid parameters" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    const [ownership] = await conn.query(
+      `SELECT id FROM excursions WHERE id = ? AND agency_id = ?`,
+      [excursionId, agencyId]
+    );
+
+    if (!ownership) {
+      return res.status(404).json({ error: "Excursion not found" });
+    }
+
+    let rows;
+    try {
+      rows = await conn.query(
+        `SELECT b.id,
+                b.booked_at,
+                b.attended,
+                u.id AS user_id,
+                u.display_name,
+                u.email
+         FROM bookings b
+         JOIN users u ON b.user_id = u.id
+         WHERE b.excursion_id = ?
+         ORDER BY b.booked_at DESC`,
+        [excursionId]
+      );
+    } catch (err) {
+      if (err && err.code === "ER_BAD_FIELD_ERROR") {
+        await ensureBookingsAttendedColumn(conn).catch(() => {});
+        rows = await conn.query(
+          `SELECT b.id,
+                  b.booked_at,
+                  b.attended,
+                  u.id AS user_id,
+                  u.display_name,
+                  u.ema

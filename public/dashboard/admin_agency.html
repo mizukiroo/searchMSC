@@ -1,0 +1,96 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Agency & Guide Administration</title>
+  <link rel="stylesheet" href="../css/style.css">
+  <style>
+    main { max-width: 1200px; margin: 30px auto; padding: 0 20px; }
+    h1 { margin-bottom: 10px; }
+    section { margin-bottom: 40px; background: #f8f5ed; padding: 20px; border-radius: 8px; border: 1px solid #ded3b5; }
+    table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+    th, td { border: 1px solid #d9cba4; padding: 8px; text-align: left; }
+    th { background: #ebdfc2; }
+    form input { margin-right: 10px; margin-bottom: 10px; padding: 6px; }
+    form button { padding: 6px 12px; }
+    .actions button { margin-right: 6px; }
+  </style>
+</head>
+<body>
+<header style="display:flex;justify-content:space-between;align-items:center;padding:15px 30px;background:#2f2a1a;color:#fff;">
+  <div>
+    <strong>Agency admin console</strong>
+    <div id="adminInfo" style="font-size:13px;opacity:0.8;"></div>
+  </div>
+  <nav>
+    <a href="admin_user.html" style="color:#fff;margin-right:15px;">Users &amp; excursions</a>
+    <a href="admin_super.html" style="color:#fff;margin-right:15px;">Main admin</a>
+    <button id="logout" style="padding:6px 14px;">Sign out</button>
+  </nav>
+</header>
+<main>
+  <h1>Agencies &amp; guides management</h1>
+
+  <section>
+    <h2>Agencies</h2>
+    <form id="createAgencyForm">
+      <div>
+        <input type="text" id="agencyDisplayName" placeholder="Display name">
+        <input type="email" id="agencyEmail" placeholder="Email">
+        <input type="password" id="agencyPassword" placeholder="Password">
+        <input type="number" id="agencyExistingUser" placeholder="Existing user id (optional)">
+        <button type="submit">Save agency</button>
+      </div>
+      <small>Leave email and password empty when converting an existing user (provide id only).</small>
+    </form>
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Status</th>
+          <th>Blocked until</th>
+          <th>Created</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="agenciesTableBody">
+        <tr><td colspan="7">Loading...</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Guides</h2>
+    <form id="createGuideForm">
+      <div>
+        <input type="text" id="guideDisplayName" placeholder="Display name">
+        <input type="email" id="guideEmail" placeholder="Email">
+        <input type="password" id="guidePassword" placeholder="Password">
+        <input type="number" id="guideExistingUser" placeholder="Existing user id (optional)">
+        <button type="submit">Save guide</button>
+      </div>
+      <small>Provide only the existing user id to convert a user into guide.</small>
+    </form>
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Status</th>
+          <th>Blocked until</th>
+          <th>Created</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="guidesTableBody">
+        <tr><td colspan="7">Loading...</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+<script src="../js/admin_agency.js"></script>
+</body>
+</html>

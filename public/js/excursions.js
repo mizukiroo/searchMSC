@@ -56,16 +56,42 @@ async function loadExcursions() {
 // Отображение экскурсий
 function renderExcursions(excursions) {
     const grid = document.getElementById('excursionsGrid');
-    
+
     if (!excursions.length) {
         document.getElementById('noResults').style.display = 'block';
         grid.innerHTML = '';
         return;
     }
-    
+
     document.getElementById('noResults').style.display = 'none';
-    
-    grid.innerHTML = excursions.map(excursion => `
+
+    grid.innerHTML = excursions.map(excursion => {
+        const canBook = currentUser && currentUser.role_code === 'USER';
+        const isLoggedIn = Boolean(currentUser);
+
+        let actionsHtml;
+        if (canBook) {
+            actionsHtml = `
+                <button class="btn" onclick="bookExcursion(${excursion.id})">
+                    <i class="fas fa-calendar-plus"></i> Записаться
+                </button>
+                <button class="btn btn-outline" onclick="addToFavorites(null, ${excursion.id})">
+                    <i class="far fa-heart"></i> В избранное
+                </button>
+            `;
+        } else if (isLoggedIn) {
+            actionsHtml = `
+                <p class="muted">Запись доступна только пользователям.</p>
+            `;
+        } else {
+            actionsHtml = `
+                <button class="btn" onclick="openLoginModal()">
+                    <i class="fas fa-sign-in-alt"></i> Войти, чтобы записаться
+                </button>
+            `;
+        }
+
+        return `
         <div class="excursion-card" data-id="${excursion.id}">
             <div class="excursion-card-header">
                 <h3>${excursion.title}</h3>
@@ -81,14 +107,12 @@ function renderExcursions(excursions) {
                         })}
                     </span>
                     <span class="excursion-price ${excursion.price ? 'paid' : 'free'}">
-                        ${excursion.price ? excursion.price + '₽' : 'Бесплатно'}
+                        ${excursion.price ? excursion.price + ' ₽' : 'Бесплатно'}
                     </span>
                 </div>
             </div>
-            
             <div class="excursion-card-body">
-                <p class="excursion-description">${excursion.description || 'Описание отсутствует'}</p>
-                
+                <p class="excursion-description">${excursion.description || 'Описание появится позже'}</p>
                 <div class="excursion-info">
                     <div class="info-item">
                         <i class="fas fa-user"></i>
@@ -100,29 +124,24 @@ function renderExcursions(excursions) {
                     </div>
                 </div>
             </div>
-            
             <div class="excursion-card-actions">
-                ${currentUser ? `
-                    <button class="btn" onclick="bookExcursion(${excursion.id})">
-                        <i class="fas fa-calendar-plus"></i> Записаться
-                    </button>
-                    <button class="btn btn-outline" onclick="addToFavorites(null, ${excursion.id})">
-                        <i class="far fa-heart"></i> В избранное
-                    </button>
-                ` : `
-                    <button class="btn" onclick="openLoginModal()">
-                        <i class="fas fa-sign-in-alt"></i> Войдите для записи
-                    </button>
-                `}
+                ${actionsHtml}
             </div>
         </div>
-    `).join('');
+        `;
+    }).join('');
 }
+
 
 // Запись на экскурсию
 async function bookExcursion(excursionId) {
     if (!currentUser) {
         openLoginModal();
+        return;
+    }
+
+    if (currentUser.role_code !== 'USER') {
+        alert('Записываться могут только обычные пользователи');
         return;
     }
 

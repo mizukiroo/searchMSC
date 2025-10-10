@@ -11,6 +11,176 @@ app.use(express.json());
 app.use(express.static("public"));
 
 // ============================
+// Константы ролей и утилиты
+// ============================
+const ROLE_CODES = {
+  SUPER_ADMIN: "ADMIN_SUPER",
+  AGENCY_ADMIN: "ADMIN_AGENCY",
+  USER_ADMIN: "ADMIN_USER",
+  AGENCY: "AGENCY",
+  GUIDE: "GUIDE",
+  USER: "USER"
+};
+
+const roleIdCache = new Map();
+
+async function getRoleIdByCode(conn, code) {
+  if (roleIdCache.has(code)) {
+    return roleIdCache.get(code);
+  }
+
+  const [role] = await conn.query("SELECT id FROM roles WHERE code = ?", [code]);
+  if (!role) {
+    throw new Error(`Роль с кодом ${code} не найдена`);
+  }
+  const roleId = Number(role.id);
+  roleIdCache.set(code, roleId);
+  return roleId;
+}
+
+function normalizeUserRow(row) {
+  if (!row) return null;
+  const normalized = {
+    id: Number(row.id),
+    email: row.email,
+    display_name: row.display_name,
+    role_code: row.role_code || row.code,
+    role_name: row.role_name || row.name,
+    is_active: row.is_active !== undefined ? Boolean(row.is_active) : undefined,
+    blocked_until: row.blocked_until ? new Date(row.blocked_until) : null,
+    created_at: row.created_at ? new Date(row.created_at) : null,
+    updated_at: row.updated_at ? new Date(row.updated_at) : null
+  };
+
+  if (row.phone) normalized.phone = row.phone;
+  if (row.company_name) normalized.company_name = row.company_name;
+
+  return normalized;
+}
+
+async function ensureUsersBlockedUntilColumn(conn) {
+  try {
+    await conn.query("ALTER TABLE users ADD COLUMN blocked_until DATETIME NULL DEFAULT NULL");
+    console.log("✅ Добавлен столбец users.blocked_until");
+  } catch (err) {
+    if (err && err.code === "ER_DUP_FIELDNAME") {
+      // Столбец уже существует – это нормально
+      return;
+    }
+    throw err;
+  }
+}
+
+async function seedRoles(conn) {
+  const rolesToEnsure = [
+    { code: ROLE_CODES.USER, name: "Пользователь" },
+    { code: ROLE_CODES.GUIDE, name: "Гид" },
+    { code: ROLE_CODES.AGENCY, name: "Агентство" },
+    { code: ROLE_CODES.SUPER_ADMIN, name: "Главный администратор" },
+    { code: ROLE_CODES.AGENCY_ADMIN, name: "Администратор агентств и гидов" },
+    { code: ROLE_CODES.USER_ADMIN, name: "Администратор пользователей и экскурсий" }
+  ];
+
+  for (const role of rolesToEnsure) {
+    await conn.query(
+      "INSERT INTO roles (code, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name)",
+      [role.code, role.name]
+    );
+  }
+}
+
+async function initializeSystem() {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    await ensureUsersBlockedUntilColumn(conn).catch(err => {
+      if (err) console.error("⚠️ Не удалось гарантировать наличие столбца blocked_until:", err);
+    });
+
+    await ensureBookingsAttendedColumn(conn).catch(err => {
+      if (err) console.error("Could not ensure bookings.attended column:", err);
+    });
+    await seedRoles(conn);
+  } catch (err) {
+    console.error("❌ Ошибка инициализации ролей/схемы:", err);
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+async function fetchUserWithRole(userId) {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [user] = await conn.query(
+      `SELECT u.*, r.code AS role_code, r.name AS role_name
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [userId]
+    );
+    return normalizeUserRow(user);
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+function requireRoles(allowedRoles = []) {
+  return async (req, res, next) => {
+    const requesterId = req.header("x-user-id");
+    if (!requesterId) {
+      return res.status(401).json({ error: "Не указан идентификатор администратора в заголовке X-User-Id" });
+    }
+
+    let conn;
+    try {
+      conn = await pool.getConnection();
+      const [user] = await conn.query(
+        `SELECT u.id, u.is_active, u.blocked_until, r.code AS role_code
+         FROM users u
+         JOIN roles r ON u.role_id = r.id
+         WHERE u.id = ?`,
+        [requesterId]
+      );
+
+      if (!user) {
+        return res.status(401).json({ error: "Администратор не найден" });
+      }
+
+      if (!user.is_active) {
+        return res.status(403).json({ error: "Учетная запись деактивирована" });
+      }
+
+      if (user.blocked_until) {
+        const blockedUntil = new Date(user.blocked_until);
+        const now = new Date();
+        if (blockedUntil > now) {
+          return res.status(403).json({
+        error: "Access temporarily blocked until " + blockedUntil.toLocaleString("ru-RU")
+          });
+        }
+      }
+
+      if (!allowedRoles.includes(user.role_code)) {
+        return res.status(403).json({ error: "Недостаточно прав для выполнения действия" });
+      }
+
+      req.authUser = {
+        id: Number(user.id),
+        role_code: user.role_code
+      };
+
+      next();
+    } catch (err) {
+      console.error("Ошибка проверки ролей администратора:", err);
+      res.status(500).json({ error: "Ошибка авторизации администратора" });
+    } finally {
+      if (conn) conn.release();
+    }
+  };
+}
+
+// ============================
 // 🔗 Подключение к базе данных
 // ============================
 const pool = mariadb.createPool({
@@ -22,11 +192,12 @@ const pool = mariadb.createPool({
 });
 
 pool.getConnection()
-  .then(conn => {
-    console.log("✅ Подключение к БД установлено");
+  .then(async conn => {
+    console.log("Connection with database established");
     conn.release();
+    await initializeSystem();
   })
-  .catch(err => console.error("❌ Ошибка подключения к БД:", err));
+  .catch(err => console.error("Database connection error:", err));
 // server.js - глобальная обработка BigInt
 BigInt.prototype.toJSON = function() {
     return Number(this);
@@ -83,15 +254,30 @@ app.post("/api/login", async (req, res) => {
       JOIN roles r ON u.role_id = r.id
       WHERE u.email = ?`, [email]);
 
-    if (!user) return res.status(401).json({ error: "Пользователь не найден" });
+    if (!user) return res.status(401).json({ error: "�?�?�>�?���?�?���'��>�? �?�� �?�����?��?" });
+    const blockedUntil = user.blocked_until ? new Date(user.blocked_until) : null;
+    if (blockedUntil && blockedUntil > new Date()) {
+      return res.status(403).json({
+        error: "Access temporarily blocked until " + blockedUntil.toLocaleString("ru-RU")
+      });
+    }
+
     if (!user.is_active)
-      return res.status(403).json({ error: "Аккаунт деактивирован" });
+      return res.status(403).json({ error: "�?�����?�?�' �?�����'��?��?�?�?���?" });
 
     const passwordMatch = password === user.password;
     if (!passwordMatch)
-      return res.status(401).json({ error: "Неверный пароль" });
+      return res.status(401).json({ error: "�?��?��?�?�<�� �����?�?�>�?" });
 
     delete user.password;
+    user.id = Number(user.id);
+    if (user.role_id !== undefined && user.role_id !== null) {
+      user.role_id = Number(user.role_id);
+    }
+    if (blockedUntil) {
+      user.blocked_until = blockedUntil.toISOString();
+    }
+
     res.json({ success: true, user });
   } catch (err) {
     console.error("Ошибка входа:", err);
@@ -235,7 +421,6 @@ app.get("/api/excursions", async (req, res) => {
       LEFT JOIN users a ON e.agency_id = a.id
       LEFT JOIN excursion_objects eo ON e.id = eo.excursion_id
       LEFT JOIN bookings b ON e.id = b.excursion_id
-      WHERE e.date >= CURDATE()
       GROUP BY e.id, u.display_name, a.display_name
       ORDER BY e.date ASC
     `);
@@ -260,40 +445,64 @@ app.get("/api/excursions", async (req, res) => {
 
 app.post("/api/bookings", async (req, res) => {
   const { user_id, excursion_id } = req.body;
-  console.log("📅 Запись на экскурсию:", req.body);
+  console.log("Создание бронирования:", req.body);
 
-  if (!user_id || !excursion_id) {
-    return res.status(400).json({ error: "Не хватает данных" });
+  const userId = Number(user_id);
+  const excursionId = Number(excursion_id);
+
+  if (Number.isNaN(userId) || Number.isNaN(excursionId)) {
+    return res.status(400).json({ error: "Некорректные параметры" });
   }
 
   let conn;
   try {
     conn = await pool.getConnection();
 
+    const [user] = await conn.query(
+      `SELECT u.id, u.is_active, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [userId]
+    );
+
+    if (!user) {
+      return res.status(404).json({ error: "Пользователь не найден" });
+    }
+
+    if (!user.is_active) {
+      return res.status(403).json({ error: "Учетная запись пользователя заблокирована" });
+    }
+
+    if (user.role_code !== ROLE_CODES.USER) {
+      return res.status(403).json({ error: "Записываться на экскурсии могут только обычные пользователи" });
+    }
+
     const [exists] = await conn.query(
       "SELECT id FROM bookings WHERE user_id = ? AND excursion_id = ?",
-      [user_id, excursion_id]
+      [userId, excursionId]
     );
 
     if (exists) {
-      res.json({ success: false, message: "Вы уже записаны на эту экскурсию" });
-      return;
+      return res.json({ success: false, message: "Вы уже записаны на эту экскурсию" });
     }
 
     await conn.query(
       "INSERT INTO bookings (user_id, excursion_id, booked_at) VALUES (?, ?, NOW())",
-      [user_id, excursion_id]
+      [userId, excursionId]
     );
 
-    console.log("✅ Успешная запись");
+    console.log("Бронирование успешно создано");
     res.json({ success: true });
   } catch (err) {
     console.error("Ошибка бронирования:", err);
-    res.status(500).json({ error: "Ошибка базы данных" });
+    res.status(500).json({ error: "Не удалось создать бронирование" });
   } finally {
     if (conn) conn.release();
   }
 });
+
+
 
 app.get("/api/bookings", async (req, res) => {
   const { user_id } = req.query;
@@ -373,6 +582,10 @@ app.get("/api/agency/:agency_id/excursions", async (req, res) => {
     // Преобразуем BigInt в Number
     const convertedRows = rows.map(row => ({
       ...row,
+      id: Number(row.id),
+      guide_id: row.guide_id !== null ? Number(row.guide_id) : null,
+      agency_id: row.agency_id !== null ? Number(row.agency_id) : null,
+      price: row.price !== null ? Number(row.price) : null,
       bookings_count: Number(row.bookings_count),
       objects_count: Number(row.objects_count)
     }));
@@ -389,35 +602,491 @@ app.get("/api/agency/:agency_id/excursions", async (req, res) => {
 // Создание экскурсии агентством
 app.post("/api/agency/excursions", async (req, res) => {
   const { title, description, guide_id, agency_id, date, price, objects } = req.body;
-  console.log("🏢 Создание экскурсии:", req.body);
+
+  const agencyId = Number(agency_id);
+  if (!title || !date || Number.isNaN(agencyId) || agencyId <= 0) {
+    return res.status(400).json({ error: "Не заполнены обязательные поля экскурсии" });
+  }
+
+  const guideId = guide_id ? Number(guide_id) : null;
+  if (guide_id && Number.isNaN(guideId)) {
+    return res.status(400).json({ error: "Некорректный идентификатор гида" });
+  }
+
+  const priceValue =
+    price === null || price === undefined || price === ""
+      ? 0
+      : Number(price);
+  if (Number.isNaN(priceValue) || priceValue < 0) {
+    return res.status(400).json({ error: "Некорректное значение стоимости" });
+  }
+
+  const objectIds = Array.isArray(objects)
+    ? Array.from(new Set(objects
+        .map(objId => Number(objId))
+        .filter(objId => !Number.isNaN(objId) && objId > 0)))
+    : [];
+
+  let conn;
+  let inTransaction = false;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    const result = await conn.query(
+      `INSERT INTO excursions (title, description, guide_id, agency_id, date, price, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        title,
+        description || null,
+        guideId,
+        agencyId,
+        date,
+        priceValue
+      ]
+    );
+
+    const excursionId = Number(result.insertId);
+
+    if (objectIds.length > 0) {
+      for (const objectId of objectIds) {
+        await conn.query(
+          `INSERT INTO excursion_objects (excursion_id, heritage_object_id)
+           VALUES (?, ?)`,
+          [excursionId, objectId]
+        );
+      }
+    }
+
+    const [created] = await conn.query(
+      `SELECT e.id, e.title, e.date, e.price, u.display_name AS guide_name
+       FROM excursions e
+       LEFT JOIN users u ON e.guide_id = u.id
+       WHERE e.id = ?`,
+      [excursionId]
+    );
+
+    await conn.commit();
+    inTransaction = false;
+
+    console.log("Excursion created, ID:", excursionId);
+    res.json({
+      success: true,
+      excursion_id: excursionId,
+      excursion: created
+        ? {
+            id: Number(created.id),
+            title: created.title,
+            date: created.date,
+            price: created.price !== null ? Number(created.price) : null,
+            guide_name: created.guide_name || null
+          }
+        : null
+    });
+  } catch (err) {
+    if (conn && inTransaction) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error("Failed to create excursion:", err);
+    res.status(500).json({ error: "Не удалось сохранить экскурсию" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.get("/api/guide/:guide_id/excursions", async (req, res) => {
+  const { guide_id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const rows = await conn.query(
+      `SELECT e.id,
+              e.title,
+              e.description,
+              e.date,
+              e.price,
+              a.display_name AS agency_name,
+              COUNT(b.id) AS bookings_count
+       FROM excursions e
+       JOIN users g ON e.guide_id = g.id
+       LEFT JOIN users a ON e.agency_id = a.id
+       LEFT JOIN bookings b ON e.id = b.excursion_id
+       WHERE e.guide_id = ?
+       ORDER BY e.date ASC`,
+      [guide_id]
+    );
+
+async function ensureBookingsAttendedColumn(conn) {
+  try {
+    await conn.query("ALTER TABLE bookings ADD COLUMN attended TINYINT(1) NOT NULL DEFAULT 0");
+    console.log("Added bookings.attended column");
+  } catch (err) {
+    if (err && err.code == "ER_DUP_FIELDNAME") {
+      return;
+    }
+    throw err;
+  }
+}
+
+
+
+    const normalized = rows.map(row => ({
+      id: Number(row.id),
+      title: row.title,
+      description: row.description,
+      date: row.date,
+      price: row.price !== null ? Number(row.price) : null,
+      agency_name: row.agency_name,
+      bookings_count: Number(row.bookings_count)
+    }));
+
+    res.json(normalized);
+  } catch (err) {
+    console.error("Failed to load guide excursions:", err);
+    res.status(500).json({ error: "Unable to load guide excursions" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.put("/api/guide/excursions/:excursion_id/description", async (req, res) => {
+  const { excursion_id } = req.params;
+  let { description, title } = req.body || {};
+
+  const updates = [];
+  const params = [];
+
+  if (title !== undefined) {
+    title = typeof title === "string" ? title.trim() : title;
+    if (!title) {
+      return res.status(400).json({ error: "Title cannot be empty" });
+    }
+    updates.push("title = ?");
+    params.push(title);
+  }
+
+  if (description !== undefined) {
+    updates.push("description = ?");
+    params.push(description || null);
+  }
+
+  if (!updates.length) {
+    return res.json({ success: true });
+  }
+
+  params.push(excursion_id);
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    await conn.query(
+      `UPDATE excursions SET ${updates.join(", ")} WHERE id = ?`,
+      params
+    );
+
+    const [updated] = await conn.query(
+      `SELECT id, title, description FROM excursions WHERE id = ?`,
+      [excursion_id]
+    );
+
+    res.json({
+      success: true,
+      excursion: updated
+        ? {
+            id: Number(updated.id),
+            title: updated.title,
+            description: updated.description
+          }
+        : null
+    });
+  } catch (err) {
+    console.error("Failed to update excursion details:", err);
+    res.status(500).json({ error: "Unable to update excursion" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+;
+
+app.get("/api/guide/excursions/:excursion_id/participants", async (req, res) => {
+  const { excursion_id } = req.params;
 
   let conn;
   try {
     conn = await pool.getConnection();
 
-    // Создаем экскурсию
-    const result = await conn.query(`
-      INSERT INTO excursions (title, description, guide_id, agency_id, date, price, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, NOW())
-    `, [title, description, guide_id, agency_id, date, price || 0]);
+    await ensureBookingsAttendedColumn(conn).catch(() => {});
 
-    const excursionId = result.insertId;
-
-    // Добавляем объекты в экскурсию
-    if (objects && objects.length > 0) {
-      for (const objectId of objects) {
-        await conn.query(`
-          INSERT INTO excursion_objects (excursion_id, heritage_object_id)
-          VALUES (?, ?)
-        `, [excursionId, objectId]);
+    let rows;
+    try {
+      rows = await conn.query(
+        `SELECT b.id,
+                b.booked_at,
+                COALESCE(b.attended, 0) AS attended,
+                u.id AS user_id,
+                u.display_name,
+                u.email
+         FROM bookings b
+         JOIN users u ON b.user_id = u.id
+         WHERE b.excursion_id = ?
+         ORDER BY b.booked_at DESC`,
+        [excursion_id]
+      );
+    } catch (queryErr) {
+      if (queryErr && queryErr.code === "ER_BAD_FIELD_ERROR") {
+        rows = await conn.query(
+          `SELECT b.id,
+                  b.booked_at,
+                  NULL AS attended,
+                  u.id AS user_id,
+                  u.display_name,
+                  u.email
+           FROM bookings b
+           JOIN users u ON b.user_id = u.id
+           WHERE b.excursion_id = ?
+           ORDER BY b.booked_at DESC`,
+          [excursion_id]
+        );
+      } else {
+        throw queryErr;
       }
     }
 
-    console.log("✅ Экскурсия создана, ID:", excursionId);
-    res.json({ success: true, excursion_id: excursionId });
+    const participants = rows.map(row => ({
+      id: Number(row.id),
+      user_id: Number(row.user_id),
+      display_name: row.display_name,
+      email: row.email,
+      booked_at: row.booked_at,
+      attended: row.attended !== undefined && row.attended !== null
+        ? Boolean(Number(row.attended))
+        : false
+    }));
+
+    res.json(participants);
   } catch (err) {
-    console.error("Ошибка создания экскурсии:", err);
-    res.status(500).json({ error: "Ошибка базы данных" });
+    console.error("Failed to fetch guide participants:", err);
+    res.status(500).json({ error: "Unable to load participants" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+;
+
+app.put("/api/guide/bookings/:booking_id/attendance", async (req, res) => {
+  const { booking_id } = req.params;
+  const { attended } = req.body;
+
+  if (typeof attended !== "boolean") {
+    return res.status(400).json({ error: "Invalid attendance flag" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    await ensureBookingsAttendedColumn(conn).catch(() => {});
+
+    try {
+      await conn.query(
+        `UPDATE bookings SET attended = ? WHERE id = ?`,
+        [attended ? 1 : 0, booking_id]
+      );
+    } catch (queryErr) {
+      if (queryErr && queryErr.code === "ER_BAD_FIELD_ERROR") {
+        return res.status(501).json({ error: "Attendance tracking column is missing in bookings table" });
+      }
+      throw queryErr;
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to update attendance:", err);
+    res.status(500).json({ error: "Unable to update attendance" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+;
+app.get("/api/agency/excursions/:excursion_id/bookings", async (req, res) => {
+  const { excursion_id } = req.params;
+  const { agency_id } = req.query;
+
+  const excursionId = Number(excursion_id);
+  const agencyId = Number(agency_id);
+
+  if (Number.isNaN(excursionId) || excursionId <= 0 || Number.isNaN(agencyId) || agencyId <= 0) {
+    return res.status(400).json({ error: "Некорректные параметры" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    const [ownership] = await conn.query(
+      `SELECT id FROM excursions WHERE id = ? AND agency_id = ?`,
+      [excursionId, agencyId]
+    );
+
+    if (!ownership) {
+      return res.status(404).json({ error: "Экскурсия не найдена" });
+    }
+
+    await ensureBookingsAttendedColumn(conn).catch(() => {});
+
+    let rows;
+    try {
+      rows = await conn.query(
+        `SELECT b.id,
+                b.booked_at,
+                COALESCE(b.attended, 0) AS attended,
+                u.id AS user_id,
+                u.display_name,
+                u.email
+         FROM bookings b
+         JOIN users u ON b.user_id = u.id
+         WHERE b.excursion_id = ?
+         ORDER BY b.booked_at DESC`,
+        [excursionId]
+      );
+    } catch (queryErr) {
+      if (queryErr && queryErr.code === "ER_BAD_FIELD_ERROR") {
+        rows = await conn.query(
+          `SELECT b.id,
+                  b.booked_at,
+                  NULL AS attended,
+                  u.id AS user_id,
+                  u.display_name,
+                  u.email
+           FROM bookings b
+           JOIN users u ON b.user_id = u.id
+           WHERE b.excursion_id = ?
+           ORDER BY b.booked_at DESC`,
+          [excursionId]
+        );
+      } else {
+        throw queryErr;
+      }
+    }
+
+    const participants = rows.map(row => ({
+      id: Number(row.id),
+      user_id: Number(row.user_id),
+      display_name: row.display_name,
+      email: row.email,
+      booked_at: row.booked_at,
+      attended: row.attended !== undefined && row.attended !== null
+        ? Boolean(Number(row.attended))
+        : false
+    }));
+
+    res.json(participants);
+  } catch (err) {
+    console.error("Failed to load excursion participants:", err);
+    res.status(500).json({ error: "Не удалось загрузить участников" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+;
+
+
+
+app.post("/api/agency/guides", async (req, res) => {
+  const { display_name, email, password } = req.body;
+
+  if (!display_name || !email || !password) {
+    return res.status(400).json({ error: "Не заполнены обязательные поля" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    const existing = await conn.query(
+      `SELECT id FROM users WHERE email = ?`,
+      [email]
+    );
+
+    if (existing.length > 0) {
+      return res.status(409).json({ error: "Пользователь с таким email уже существует" });
+    }
+
+    const roleId = await getRoleIdByCode(conn, ROLE_CODES.GUIDE);
+
+    const result = await conn.query(
+      `INSERT INTO users (display_name, email, password, role_id, is_active, created_at)
+       VALUES (?, ?, ?, ?, 1, NOW())`,
+      [display_name, email, password, roleId]
+    );
+
+    const newId = Number(result.insertId);
+    const [created] = await conn.query(
+      `SELECT id, display_name, email FROM users WHERE id = ?`,
+      [newId]
+    );
+
+    res.status(201).json({
+      success: true,
+      guide: created
+        ? {
+            id: Number(created.id),
+            display_name: created.display_name,
+            email: created.email
+          }
+        : null
+    });
+  } catch (err) {
+    console.error("Failed to create guide:", err);
+    res.status(500).json({ error: "Не удалось создать гида" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+;
+
+app.delete("/api/agency/guides/:guide_id", async (req, res) => {
+  const { guide_id } = req.params;
+  const guideId = Number(guide_id);
+
+  if (Number.isNaN(guideId) || guideId <= 0) {
+    return res.status(400).json({ error: "Некорректный идентификатор гида" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+
+    const [guide] = await conn.query(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [guideId]
+    );
+
+    if (!guide) {
+      return res.status(404).json({ error: "Гид не найден" });
+    }
+
+    if (guide.role_code !== ROLE_CODES.GUIDE) {
+      return res.status(400).json({ error: "Пользователь не является гидом" });
+    }
+
+    const userRoleId = await getRoleIdByCode(conn, ROLE_CODES.USER);
+    await conn.query(
+      `UPDATE users SET role_id = ? WHERE id = ?`,
+      [userRoleId, guideId]
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Ошибка изменения роли гида:", err);
+    res.status(500).json({ error: "Не удалось изменить роль гида" });
   } finally {
     if (conn) conn.release();
   }
@@ -431,29 +1100,35 @@ app.get("/api/agency/:agency_id/stats", async (req, res) => {
     conn = await pool.getConnection();
     const [stats] = await conn.query(`
       SELECT
-        COUNT(DISTINCT e.id) as total_excursions,
-        COUNT(DISTINCT b.id) as total_bookings,
-        COALESCE(SUM(e.price), 0) as total_revenue
-      FROM excursions e
-      LEFT JOIN bookings b ON e.id = b.excursion_id
-      WHERE e.agency_id = ?
+        COUNT(*) AS total_excursions,
+        COALESCE(SUM(booking_count), 0) AS total_bookings,
+        COALESCE(SUM(CASE WHEN booking_count > 0 THEN price ELSE 0 END), 0) AS total_revenue
+      FROM (
+        SELECT e.id,
+               COALESCE(e.price, 0) AS price,
+               COUNT(b.id) AS booking_count
+        FROM excursions e
+        LEFT JOIN bookings b ON e.id = b.excursion_id
+        WHERE e.agency_id = ?
+        GROUP BY e.id, e.price
+      ) t
     `, [agency_id]);
 
-    // Преобразуем BigInt в Number
-    const convertedStats = {
-      total_excursions: Number(stats.total_excursions),
-      total_bookings: Number(stats.total_bookings),
-      total_revenue: Number(stats.total_revenue)
-    };
+    const totals = stats || { total_excursions: 0, total_bookings: 0, total_revenue: 0 };
 
-    res.json(convertedStats);
+    res.json({
+      total_excursions: Number(totals.total_excursions || 0),
+      total_bookings: Number(totals.total_bookings || 0),
+      total_revenue: Number(totals.total_revenue || 0)
+    });
   } catch (err) {
-    console.error("Ошибка получения статистики агентства:", err);
-    res.status(500).json({ error: "Ошибка базы данных" });
+    console.error("Failed to load agency stats:", err);
+    res.status(500).json({ error: "Не удалось получить статистику" });
   } finally {
     if (conn) conn.release();
   }
 });
+
 // Получение пользователей по роли
 app.get("/api/users", async (req, res) => {
   const { role } = req.query;
@@ -495,64 +1170,52 @@ app.get("/api/users", async (req, res) => {
 // 🗑️ Удаление экскурсии агентством
 // ============================
 app.delete("/api/agency/excursions/:id", async (req, res) => {
-    let conn;
-    try {
-        const excursionId = req.params.id;
-        const { agency_id } = req.body;
+  const { id } = req.params;
+  const { agency_id } = req.body;
 
-        if (!agency_id) {
-            return res.status(400).json({
-                success: false,
-                error: "Не указан ID агентства"
-            });
-        }
+  const excursionId = Number(id);
+  const agencyId = Number(agency_id);
 
-        conn = await pool.getConnection();
+  if (Number.isNaN(excursionId) || excursionId <= 0 || Number.isNaN(agencyId) || agencyId <= 0) {
+    return res.status(400).json({ success: false, error: "Некорректные параметры" });
+  }
 
-        // Проверяем, принадлежит ли экскурсия агентству
-        const checkResult = await conn.query(
-            'SELECT * FROM excursions WHERE id = ? AND agency_id = ?',
-            [excursionId, agency_id]
-        );
+  let conn;
+  let inTransaction = false;
+  try {
+    conn = await pool.getConnection();
 
-        if (checkResult.length === 0) {
-            return res.status(404).json({
-                success: false,
-                error: "Экскурсия не найдена или у вас нет прав для её удаления"
-            });
-        }
+    const [ownership] = await conn.query(
+      `SELECT id FROM excursions WHERE id = ? AND agency_id = ?`,
+      [excursionId, agencyId]
+    );
 
-        // Удаляем в транзакции
-        await conn.query('START TRANSACTION');
-
-        // Удаляем связанные записи (бронирования и объекты)
-        await conn.query('DELETE FROM bookings WHERE excursion_id = ?', [excursionId]);
-        await conn.query('DELETE FROM excursion_objects WHERE excursion_id = ?', [excursionId]);
-
-        // Удаляем саму экскурсию
-        await conn.query('DELETE FROM excursions WHERE id = ?', [excursionId]);
-
-        await conn.query('COMMIT');
-
-        res.json({
-            success: true,
-            message: "Экскурсия успешно удалена"
-        });
-
-    } catch (error) {
-        // Откатываем транзакцию в случае ошибки
-        if (conn) await conn.query('ROLLBACK').catch(() => {});
-
-        console.error("Ошибка удаления экскурсии:", error);
-        res.status(500).json({
-            success: false,
-            error: "Ошибка базы данных при удалении экскурсии",
-            details: error.message
-        });
-    } finally {
-        if (conn) conn.release();
+    if (!ownership) {
+      return res.status(404).json({ success: false, error: "Экскурсия не найдена" });
     }
+
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    await conn.query('DELETE FROM bookings WHERE excursion_id = ?', [excursionId]);
+    await conn.query('DELETE FROM excursion_objects WHERE excursion_id = ?', [excursionId]);
+    await conn.query('DELETE FROM excursions WHERE id = ?', [excursionId]);
+
+    await conn.commit();
+    inTransaction = false;
+
+    res.json({ success: true });
+  } catch (err) {
+    if (conn && inTransaction) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error("Failed to delete excursion:", err);
+    res.status(500).json({ success: false, error: "Не удалось удалить экскурсию" });
+  } finally {
+    if (conn) conn.release();
+  }
 });
+;
 
 // ============================
 // ❌ Отмена бронирования
@@ -781,7 +1444,688 @@ app.get("/api/admin/users/stats", async (req, res) => {
 // ============================
 // 🚀 Запуск сервера
 // ============================
+// ============================
+// API: Agency admin (agencies & guides)
+// ============================
+app.get("/api/admin/agency/agencies", requireRoles([ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const rows = await conn.query(
+      `SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE r.code = ?
+       ORDER BY u.created_at DESC`,
+      [ROLE_CODES.AGENCY]
+    );
+    res.json(rows.map(row => normalizeUserRow(row)));
+  } catch (err) {
+    console.error("Failed to load agencies for admin:", err);
+    res.status(500).json({ error: "Failed to load agencies" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.post("/api/admin/agency/agencies", requireRoles([ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { email, password, display_name, user_id } = req.body;
+  let conn;
+  let inTransaction = false;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    const agencyRoleId = await getRoleIdByCode(conn, ROLE_CODES.AGENCY);
+    let targetId;
+
+    if (user_id) {
+      const [candidate] = await conn.query(
+        `SELECT u.id, r.code AS role_code
+         FROM users u
+         JOIN roles r ON u.role_id = r.id
+         WHERE u.id = ?
+         FOR UPDATE`,
+        [user_id]
+      );
+
+      if (!candidate) {
+        await conn.rollback();
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      if ([ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN].includes(candidate.role_code)) {
+        await conn.rollback();
+        return res.status(403).json({ error: "Cannot convert another administrator" });
+      }
+
+      await conn.query(
+        "UPDATE users SET role_id = ?, is_active = 1 WHERE id = ?",
+        [agencyRoleId, user_id]
+      );
+
+      targetId = Number(user_id);
+    } else {
+      if (!email || !password || !display_name) {
+        await conn.rollback();
+        return res.status(400).json({ error: "Email, password and display_name are required" });
+      }
+
+      const existing = await conn.query("SELECT id FROM users WHERE email = ?", [email]);
+      if (existing.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({ error: "Email already exists" });
+      }
+
+      const result = await conn.query(
+        `INSERT INTO users (email, password, display_name, role_id, is_active, created_at)
+         VALUES (?, ?, ?, ?, 1, NOW())`,
+        [email, password, display_name, agencyRoleId]
+      );
+
+      targetId = Number(result.insertId);
+    }
+
+    const [created] = await conn.query(
+      `SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [targetId]
+    );
+
+    await conn.commit();
+    inTransaction = false;
+
+    res.status(user_id ? 200 : 201).json(normalizeUserRow(created));
+  } catch (err) {
+    if (conn && inTransaction) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error("Failed to create/update agency:", err);
+    res.status(500).json({ error: "Failed to save agency" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.delete("/api/admin/agency/agencies/:id", requireRoles([ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [id]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "Agency not found" });
+    }
+
+    if (target.role_code !== ROLE_CODES.AGENCY) {
+      return res.status(403).json({ error: "Only agency accounts can be removed here" });
+    }
+
+    try {
+      await conn.query("DELETE FROM users WHERE id = ?", [id]);
+    } catch (err) {
+      if (err && err.code === "ER_ROW_IS_REFERENCED_2") {
+        return res.status(409).json({ error: "Cannot delete agency with related records" });
+      }
+      throw err;
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to delete agency:", err);
+    res.status(500).json({ error: "Failed to delete agency" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.get("/api/admin/agency/guides", requireRoles([ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const rows = await conn.query(
+      `SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE r.code = ?
+       ORDER BY u.created_at DESC`,
+      [ROLE_CODES.GUIDE]
+    );
+    res.json(rows.map(row => normalizeUserRow(row)));
+  } catch (err) {
+    console.error("Failed to load guides for admin:", err);
+    res.status(500).json({ error: "Failed to load guides" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.post("/api/admin/agency/guides", requireRoles([ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { email, password, display_name, user_id } = req.body;
+  let conn;
+  let inTransaction = false;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    const guideRoleId = await getRoleIdByCode(conn, ROLE_CODES.GUIDE);
+    let targetId;
+
+    if (user_id) {
+      const [candidate] = await conn.query(
+        `SELECT u.id, r.code AS role_code
+         FROM users u
+         JOIN roles r ON u.role_id = r.id
+         WHERE u.id = ?
+         FOR UPDATE`,
+        [user_id]
+      );
+
+      if (!candidate) {
+        await conn.rollback();
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      if ([ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN].includes(candidate.role_code)) {
+        await conn.rollback();
+        return res.status(403).json({ error: "Cannot convert another administrator" });
+      }
+
+      await conn.query(
+        "UPDATE users SET role_id = ?, is_active = 1 WHERE id = ?",
+        [guideRoleId, user_id]
+      );
+
+      targetId = Number(user_id);
+    } else {
+      if (!email || !password || !display_name) {
+        await conn.rollback();
+        return res.status(400).json({ error: "Email, password and display_name are required" });
+      }
+
+      const existing = await conn.query("SELECT id FROM users WHERE email = ?", [email]);
+      if (existing.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({ error: "Email already exists" });
+      }
+
+      const result = await conn.query(
+        `INSERT INTO users (email, password, display_name, role_id, is_active, created_at)
+         VALUES (?, ?, ?, ?, 1, NOW())`,
+        [email, password, display_name, guideRoleId]
+      );
+
+      targetId = Number(result.insertId);
+    }
+
+    const [created] = await conn.query(
+      `SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [targetId]
+    );
+
+    await conn.commit();
+    inTransaction = false;
+
+    res.status(user_id ? 200 : 201).json(normalizeUserRow(created));
+  } catch (err) {
+    if (conn && inTransaction) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error("Failed to create/update guide:", err);
+    res.status(500).json({ error: "Failed to save guide" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.delete("/api/admin/agency/guides/:id", requireRoles([ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [id]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "Guide not found" });
+    }
+
+    if (target.role_code !== ROLE_CODES.GUIDE) {
+      return res.status(403).json({ error: "Only guide accounts can be removed here" });
+    }
+
+    try {
+      await conn.query("DELETE FROM users WHERE id = ?", [id]);
+    } catch (err) {
+      if (err && err.code === "ER_ROW_IS_REFERENCED_2") {
+        return res.status(409).json({ error: "Cannot delete guide with related records" });
+      }
+      throw err;
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to delete guide:", err);
+    res.status(500).json({ error: "Failed to delete guide" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// ============================
+// API: User/excursion admin
+// ============================
+app.get("/api/admin/user/users", requireRoles([ROLE_CODES.USER_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { search } = req.query;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const params = [ROLE_CODES.USER];
+    let query = `
+      SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+      FROM users u
+      JOIN roles r ON u.role_id = r.id
+      WHERE r.code = ?
+    `;
+
+    if (search) {
+      query += ` AND (u.email LIKE ? OR u.display_name LIKE ?)`;
+      const like = `%${search}%`;
+      params.push(like, like);
+    }
+
+    query += " ORDER BY u.created_at DESC";
+
+    const rows = await conn.query(query, params);
+    res.json(rows.map(row => normalizeUserRow(row)));
+  } catch (err) {
+    console.error("Failed to load users for user admin:", err);
+    res.status(500).json({ error: "Failed to load users" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.delete("/api/admin/user/users/:id", requireRoles([ROLE_CODES.USER_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [id]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    if (target.role_code !== ROLE_CODES.USER) {
+      return res.status(403).json({ error: "Only regular users can be removed here" });
+    }
+
+    try {
+      await conn.query("DELETE FROM users WHERE id = ?", [id]);
+    } catch (err) {
+      if (err && err.code === "ER_ROW_IS_REFERENCED_2") {
+        return res.status(409).json({ error: "Cannot delete user with related records" });
+      }
+      throw err;
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to delete user:", err);
+    res.status(500).json({ error: "Failed to delete user" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.get("/api/admin/user/excursions", requireRoles([ROLE_CODES.USER_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const rows = await conn.query(`
+      SELECT
+        e.id,
+        e.title,
+        e.description,
+        e.date,
+        e.price,
+        e.created_at,
+        guide.display_name AS guide_name,
+        agency.display_name AS agency_name
+      FROM excursions e
+      LEFT JOIN users guide ON e.guide_id = guide.id
+      LEFT JOIN users agency ON e.agency_id = agency.id
+      ORDER BY e.created_at DESC
+    `);
+
+    const normalized = rows.map(row => ({
+      id: Number(row.id),
+      title: row.title,
+      description: row.description,
+      date: row.date,
+      price: row.price !== null ? Number(row.price) : null,
+      created_at: row.created_at ? new Date(row.created_at) : null,
+      guide_name: row.guide_name,
+      agency_name: row.agency_name
+    }));
+
+    res.json(normalized);
+  } catch (err) {
+    console.error("Failed to load excursions for user admin:", err);
+    res.status(500).json({ error: "Failed to load excursions" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.delete("/api/admin/user/excursions/:id", requireRoles([ROLE_CODES.USER_ADMIN, ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+  let conn;
+  let inTransaction = false;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    const [exists] = await conn.query("SELECT id FROM excursions WHERE id = ?", [id]);
+    if (!exists) {
+      await conn.rollback();
+      return res.status(404).json({ error: "Excursion not found" });
+    }
+
+    await conn.query("DELETE FROM bookings WHERE excursion_id = ?", [id]);
+    await conn.query("DELETE FROM excursion_objects WHERE excursion_id = ?", [id]);
+    await conn.query("DELETE FROM excursions WHERE id = ?", [id]);
+
+    await conn.commit();
+    inTransaction = false;
+
+    res.json({ success: true });
+  } catch (err) {
+    if (conn && inTransaction) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error("Failed to delete excursion:", err);
+    res.status(500).json({ error: "Failed to delete excursion" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// ============================
+// API: Super admin
+// ============================
+app.get("/api/admin/super/admins", requireRoles([ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const rows = await conn.query(`
+      SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+      FROM users u
+      JOIN roles r ON u.role_id = r.id
+      WHERE r.code IN (?, ?, ?)
+      ORDER BY u.created_at DESC
+    `, [ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN]);
+
+    res.json(rows.map(row => normalizeUserRow(row)));
+  } catch (err) {
+    console.error("Failed to load admins:", err);
+    res.status(500).json({ error: "Failed to load admins" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.post("/api/admin/super/admins", requireRoles([ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { email, password, display_name, role_code } = req.body;
+  if (!email || !password || !display_name || !role_code) {
+    return res.status(400).json({ error: "email, password, display_name and role_code are required" });
+  }
+
+  if (![ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN].includes(role_code)) {
+    return res.status(400).json({ error: "Invalid admin role" });
+  }
+
+  let conn;
+  let inTransaction = false;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    const existing = await conn.query("SELECT id FROM users WHERE email = ?", [email]);
+    if (existing.length > 0) {
+      await conn.rollback();
+      return res.status(409).json({ error: "Email already exists" });
+    }
+
+    const roleId = await getRoleIdByCode(conn, role_code);
+    const result = await conn.query(
+      `INSERT INTO users (email, password, display_name, role_id, is_active, created_at)
+       VALUES (?, ?, ?, ?, 1, NOW())`,
+      [email, password, display_name, roleId]
+    );
+
+    const newId = Number(result.insertId);
+    const [created] = await conn.query(
+      `SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [newId]
+    );
+
+    await conn.commit();
+    inTransaction = false;
+
+    res.status(201).json(normalizeUserRow(created));
+  } catch (err) {
+    if (conn && inTransaction) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error("Failed to create admin:", err);
+    res.status(500).json({ error: "Failed to create admin" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.put("/api/admin/super/admins/:id/role", requireRoles([ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+  const { role_code } = req.body;
+
+  if (![ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN].includes(role_code)) {
+    return res.status(400).json({ error: "Invalid admin role" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [id]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "Admin not found" });
+    }
+
+    const roleId = await getRoleIdByCode(conn, role_code);
+    await conn.query("UPDATE users SET role_id = ? WHERE id = ?", [roleId, id]);
+
+    const [updated] = await conn.query(
+      `SELECT u.id, u.email, u.display_name, u.is_active, u.blocked_until, u.created_at, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [id]
+    );
+
+    res.json(normalizeUserRow(updated));
+  } catch (err) {
+    console.error("Failed to change admin role:", err);
+    res.status(500).json({ error: "Failed to change admin role" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.delete("/api/admin/super/admins/:id", requireRoles([ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+
+  if (Number(id) === req.authUser.id) {
+    return res.status(400).json({ error: "Cannot delete your own account" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ?`,
+      [id]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "Admin not found" });
+    }
+
+    if (![ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN].includes(target.role_code)) {
+      return res.status(403).json({ error: "Target user is not an administrator" });
+    }
+
+    try {
+      await conn.query("DELETE FROM users WHERE id = ?", [id]);
+    } catch (err) {
+      if (err && err.code === "ER_ROW_IS_REFERENCED_2") {
+        return res.status(409).json({ error: "Cannot delete administrator with related records" });
+      }
+      throw err;
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to delete admin:", err);
+    res.status(500).json({ error: "Failed to delete admin" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.post("/api/admin/super/admins/:id/block", requireRoles([ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+  const { blocked_until, duration_hours } = req.body;
+
+  if (Number(id) === req.authUser.id) {
+    return res.status(400).json({ error: "Cannot block yourself" });
+  }
+
+  let until = blocked_until ? new Date(blocked_until) : null;
+  if (!until && duration_hours) {
+    until = new Date(Date.now() + Number(duration_hours) * 60 * 60 * 1000);
+  }
+
+  if (!until || Number.isNaN(until.getTime())) {
+    return res.status(400).json({ error: "Provide blocked_until or duration_hours" });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ? AND r.code IN (?, ?, ?)`,
+      [id, ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "Admin not found" });
+    }
+
+    await conn.query(
+      "UPDATE users SET blocked_until = ? WHERE id = ?",
+      [until, id]
+    );
+
+    res.json({ success: true, blocked_until: until.toISOString() });
+  } catch (err) {
+    console.error("Failed to block admin:", err);
+    res.status(500).json({ error: "Failed to block admin" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.post("/api/admin/super/admins/:id/unblock", requireRoles([ROLE_CODES.SUPER_ADMIN]), async (req, res) => {
+  const { id } = req.params;
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const [target] = await conn.query(
+      `SELECT u.id FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = ? AND r.code IN (?, ?, ?)`,
+      [id, ROLE_CODES.SUPER_ADMIN, ROLE_CODES.AGENCY_ADMIN, ROLE_CODES.USER_ADMIN]
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: "Admin not found" });
+    }
+
+    await conn.query(
+      "UPDATE users SET blocked_until = NULL WHERE id = ?",
+      [id]
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to unblock admin:", err);
+    res.status(500).json({ error: "Failed to unblock admin" });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
 const PORT = 5000;
 app.listen(PORT, () => {
-  console.log(`✅ Сервер запущен на http://localhost:${PORT}`);
+  console.log(`Server running at http://localhost:${PORT}`);
 });
+
+
+
+
+
+

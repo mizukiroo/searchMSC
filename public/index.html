@@ -12,7 +12,14 @@
         <a href="excursions.html">Экскурсии</a>
         <a href="guide.html">Гиды</a>
         <a href="agency.html">Агентства</a>
-        <a href="login.html" class="btn-login">Войти</a>
+        <div id="guestNav" class="nav-auth">
+            <a href="login.html" class="btn-login">Вход</a>
+        </div>
+        <div id="userNav" class="nav-auth" style="display: none;">
+            <span id="navUserName"></span>
+            <a id="navDashboard" class="btn-secondary" href="user.html">Кабинет</a>
+            <button id="navLogout" class="btn-secondary">Выход</button>
+        </div>
     </nav>
 </header>
 

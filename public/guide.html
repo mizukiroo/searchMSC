@@ -1,65 +1,56 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
-    <meta charset="UTF-8" />
-    <title>Heritage | Кабинет гида</title>
-    <link rel="stylesheet" href="css/style.css" />
+  <meta charset="UTF-8" />
+  <title>Heritage | Кабинет гида</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
 </head>
 <body>
 <header>
-    <span>👨‍🏫 Кабинет гида</span>
-    <nav>
-        <a href="index.html">Главная</a>
-        <button id="logout">Выйти</button>
-    </nav>
+  <span>Кабинет гида</span>
+  <nav>
+    <a href="index.html">Главная</a>
+    <button id="logout" class="btn-secondary">Выйти</button>
+  </nav>
 </header>
 
-<main>
-    <div class="dashboard-header">
-        <h2 id="welcome">Добро пожаловать!</h2>
-        <div id="stats" class="stats-cards"></div>
-    </div>
+<main class="guide-dashboard">
+  <section class="guide-info">
+    <h1 id="guideName">Имя гида</h1>
+    <p id="guideEmail">guide@example.com</p>
+  </section>
 
-    <div class="tabs">
-        <button class="tab-btn active" data-tab="excursions">Мои экскурсии</button>
-        <button class="tab-btn" data-tab="bookings">Участники</button>
+  <section class="guide-excursions">
+    <h2><i class="fas fa-map"></i> Назначенные экскурсии</h2>
+    <div id="guideExcursionsList" class="excursions-grid">
+      <div class="no-results">
+        <p><i class="fas fa-map-marked-alt fa-2x"></i></p>
+        <p>Экскурсии пока не назначены</p>
+      </div>
     </div>
+  </section>
 
-    <div id="excursionsTab" class="tab-content active">
-        <h3>Мои экскурсии</h3>
-        <table id="excursionsTable">
-            <thead>
-            <tr>
-                <th>Название</th>
-                <th>Дата</th>
-                <th>Цена</th>
-                <th>Записалось</th>
-                <th>Объекты</th>
-                <th>Действия</th>
-            </tr>
-            </thead>
-            <tbody></tbody>
-        </table>
-    </div>
+  <section class="guide-excursion-details" id="excursionDetails" style="display: none;">
+    <h2><i class="fas fa-info-circle"></i> Детали экскурсии</h2>
+    <form id="guideExcursionForm" class="excursion-form">
+      <input type="hidden" id="guideExcursionId" />
+      <div class="form-group">
+        <label for="guideExcursionTitle">Название экскурсии</label>
+        <input type="text" id="guideExcursionTitle" class="form-input" required />
+      </div>
+      <div class="form-group">
+        <label for="guideExcursionDescription">Описание экскурсии</label>
+        <textarea id="guideExcursionDescription" class="form-input" rows="4"></textarea>
+      </div>
+      <button type="submit" class="btn-primary"><i class="fas fa-save"></i> Сохранить изменения</button>
+    </form>
 
-    <div id="bookingsTab" class="tab-content">
-        <h3>Участники экскурсий</h3>
-        <select id="excursionFilter">
-            <option value="">Все экскурсии</option>
-        </select>
-        <table id="bookingsTable">
-            <thead>
-            <tr>
-                <th>Имя</th>
-                <th>Email</th>
-                <th>Экскурсия</th>
-                <th>Дата записи</th>
-                <th>Посещение</th>
-            </tr>
-            </thead>
-            <tbody></tbody>
-        </table>
+    <h3><i class="fas fa-users"></i> Записанные участники</h3>
+    <div id="guideParticipantsList" class="participants-list">
+      <p class="muted">Выберите экскурсию, чтобы увидеть участников</p>
     </div>
+  </section>
 </main>
 
 <script src="js/guide.js"></script>
